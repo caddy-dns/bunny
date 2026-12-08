@@ -1,6 +1,9 @@
 package bunny
 
 import (
+	"fmt"
+	"strconv"
+
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/libdns/bunny"
@@ -27,6 +30,15 @@ func (Provider) CaddyModule() caddy.ModuleInfo {
 func (p *Provider) Provision(ctx caddy.Context) error {
 	p.Provider.AccessKey = caddy.NewReplacer().ReplaceAll(p.Provider.AccessKey, "")
 
+	if p.Provider.ZoneIDs != nil && len(p.Provider.ZoneIDs) == 0 {
+		return fmt.Errorf("zone_ids is empty: list at least one Bunny.net DNS zone ID, or omit it")
+	}
+	for _, id := range p.Provider.ZoneIDs {
+		if id <= 0 {
+			return fmt.Errorf("invalid zone_id %d: must be a positive Bunny.net DNS zone ID", id)
+		}
+	}
+
 	// Set up the logger. This will automatically enable debug in the provider.
 	p.Logger = func(msg string, records []libdns.Record) {
 		if len(records) > 1 {
@@ -44,7 +56,11 @@ func (p *Provider) Provision(ctx caddy.Context) error {
 //
 //	bunny [<access_token>] {
 //	    access_key <access_token>
+//	    zone_id <id> [<id>...]
 //	}
+//
+// zone_id may be repeated. When set, the provider only uses these zones and never lists zones,
+// which API keys limited to selected DNS zones are not allowed to do.
 //
 // Expansion of placeholders in the API token is left to the JSON config caddy.Provisioner (above).
 func (p *Provider) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
@@ -63,6 +79,19 @@ func (p *Provider) UnmarshalCaddyfile(d *caddyfile.Dispenser) error {
 				}
 				if d.NextArg() {
 					return d.ArgErr()
+				}
+			case "zone_id":
+				args := d.RemainingArgs()
+				if len(args) == 0 {
+					return d.ArgErr()
+				}
+				for i, arg := range args {
+					id, err := strconv.Atoi(arg)
+					if err != nil || id <= 0 {
+						// Don't echo the value: a mistyped {$VAR} could expand to a secret.
+						return d.Errf("invalid zone_id argument %d: must be a positive Bunny.net DNS zone ID ({env.*} placeholders are not supported, use {$VAR})", i+1)
+					}
+					p.Provider.ZoneIDs = append(p.Provider.ZoneIDs, id)
 				}
 			default:
 				return d.Errf("unrecognized subdirective '%s'", d.Val())
